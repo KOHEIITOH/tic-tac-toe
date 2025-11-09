@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>マルバツゲーム</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, "Helvetica Neue", Arial;
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+      padding:20px;
+      background: #f6f7fb;
+      color:#111;
+    }
+    h1 { margin:8px 0 16px; }
+    .controls { display:flex; gap:8px; margin-bottom:12px; align-items:center; }
+    .board {
+      display:grid;
+      grid-template-columns: repeat(3, 100px);
+      grid-template-rows: repeat(3, 100px);
+      gap:8px;
+      margin: 12px 0;
+    }
+    .cell {
+      background: #ffffff;
+      border-radius:8px;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      font-size:42px;
+      font-weight:700;
+      cursor: pointer;
+      user-select:none;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.08);
+    }
+    .cell.disabled { cursor: default; opacity:0.7; }
+    .cell.win { background: #e8ffea; }
+    .status { margin-top:8px; min-height:24px; }
+    button, select {
+      padding:8px 10px;
+      font-size:14px;
+      border-radius:6px;
+      border:1px solid #ccc;
+      background:#fff;
+      cursor:pointer;
+    }
+    .small { font-size:13px; padding:6px 8px; }
+    footer { margin-top:18px; color:#666; font-size:13px; }
+  </style>
+</head>
+<body>
+  <h1>マルバツゲーム</h1>
+  <div class="controls">
+    <label>モード:
+      <select id="mode">
+        <option value="2p">2人対戦（ローカル）</option>
+        <option value="1p">1人対戦（プレイヤー先手）</option>
+        <option value="1p_ocom">1人対戦（CPU先手）</option>
+      </select>
+    </label>
+    <label id="aiLabel">AI強さ:
+      <select id="aiLevel">
+        <option value="easy">Easy（ランダム）</option>
+        <option value="hard">Hard（最適プレイ）</option>
+      </select>
+    </label>
+    <button id="restart" class="small">リセット</button>
+    <button id="undo" class="small">元に戻す</button>
+  </div>
+
+  <div class="board" id="board">
+    <!-- 9セルをJSで生成 -->
+  </div>
+
+  <div class="status" id="status">読み込み中…</div>
+
+  <footer></footer>
+
+  <script>
+    // ゲーム状態
+    const boardEl = document.getElementById('board');
+    const statusEl = document.getElementById('status');
+    const modeEl = document.getElementById('mode');
+    const aiLevelEl = document.getElementById('aiLevel');
+    const restartBtn = document.getElementById('restart');
+    const undoBtn = document.getElementById('undo');
+    const aiLabel = document.getElementById('aiLabel');
+
+    let board = Array(9).fill(null); // 'X' or 'O' or null
+    let current = 'X'; // 現在ターン
+    let gameOver = false;
+    let history = []; // undo用
+    const WIN_LINES = [
+      [0,1,2],[3,4,5],[6,7,8],
+      [0,3,6],[1,4,7],[2,5,8],
+      [0,4,8],[2,4,6]
+    ];
+
+    // セル生成
+    function createBoard() {
+      boardEl.innerHTML = '';
+      for (let i=0;i<9;i++) {
+        const c = document.createElement('div');
+        c.className = 'cell';
+        c.dataset.index = i;
+        c.addEventListener('click', onCellClick);
+        boardEl.appendChild(c);
+      }
+    }
+
+    function render() {
+      for (let i=0;i<9;i++) {
+        const cell = boardEl.children[i];
+        cell.textContent = board[i] || '';
+        cell.classList.toggle('disabled', !!board[i] || gameOver);
+        cell.classList.remove('win');
+      }
+      const res = checkWinner(board);
+      if (res.winner) {
+        statusEl.textContent = `${res.winner} の勝ち！`;
+        gameOver = true;
+        // ハイライト勝ち筋
+        res.line.forEach(i => boardEl.children[i].classList.add('win'));
+      } else if (board.every(Boolean)) {
+        statusEl.textContent = '引き分け';
+        gameOver = true;
+      } else {
+        statusEl.textContent = `${current} の番`;
+      }
+    }
+
+    function onCellClick(e) {
+      const i = Number(e.currentTarget.dataset.index);
+      if (board[i] || gameOver) return;
+      makeMove(i, current);
+      // 次の手：AI or 人
+      processAfterMove();
+    }
+
+    function makeMove(index, player) {
+      history.push({board: board.slice(), current, gameOver});
+      board[index] = player;
+      current = (player === 'X') ? 'O' : 'X';
+      render();
+    }
+
+    function undo() {
+      if (history.length === 0) return;
+      const last = history.pop();
+      board = last.board;
+      current = last.current;
+      gameOver = last.gameOver;
+      render();
+    }
+
+    // 勝者判定
+    function checkWinner(bd) {
+      for (const line of WIN_LINES) {
+        const [a,b,c] = line;
+        if (bd[a] && bd[a] === bd[b] && bd[a] === bd[c]) {
+          return { winner: bd[a], line };
+        }
+      }
+      return { winner: null, line: [] };
+    }
+
+    // AI: Easy (ランダム) / Hard (Minimax)
+    function aiMove(level, aiPlayer) {
+      if (level === 'easy') {
+        const empties = board.map((v,i)=> v ? null : i).filter(i => i !== null);
+        if (empties.length === 0) return null;
+        const choice = empties[Math.floor(Math.random()*empties.length)];
+        return choice;
+      } else {
+        // ミニマックス（完備）
+        const human = (aiPlayer === 'X') ? 'O' : 'X';
+        function scoreFor(winner) {
+          if (winner === aiPlayer) return 1;
+          if (winner === human) return -1;
+          return 0;
+        }
+        function minimax(bd, player) {
+          const res = checkWinner(bd);
+          if (res.winner || bd.every(Boolean)) {
+            return {score: scoreFor(res.winner)};
+          }
+          const moves = [];
+          for (let i=0;i<9;i++) {
+            if (!bd[i]) {
+              const copy = bd.slice();
+              copy[i] = player;
+              const next = minimax(copy, player === 'X' ? 'O' : 'X');
+              moves.push({ index: i, score: next.score });
+            }
+          }
+          // maximize or minimize
+          if (player === aiPlayer) {
+            // choose max score
+            let best = moves[0];
+            for (const m of moves) if (m.score > best.score) best = m;
+            return best;
+          } else {
+            // opponent minimizes
+            let best = moves[0];
+            for (const m of moves) if (m.score < best.score) best = m;
+            return best;
+          }
+        }
+        const result = minimax(board.slice(), aiPlayer);
+        return result.index;
+      }
+    }
+
+    // 歩み（人の手の後に呼ぶ）
+    function processAfterMove() {
+      render();
+      if (gameOver) return;
+      const mode = modeEl.value;
+      if (mode === '2p') return; // 両人プレイ
+      // 1人対戦モード
+      let aiPl;
+      if (mode === '1p') {
+        // プレイヤーが常に X、AI は O
+        aiPl = 'O';
+      } else if (mode === '1p_ocom') {
+        // CPU先手：AIはX。ここではgame start時にAIがすでに打っているはずだが保持のため
+        aiPl = 'X';
+      }
+      // 現在のターンがAIならAIに打たせる
+      if (current === aiPl) {
+        // small delayで感覚を出す（ローカル、非同期ではないがsetTimeoutはOK）
+        setTimeout(() => {
+          const choice = aiMove(aiLevelEl.value, aiPl);
+          if (choice !== null && choice !== undefined) {
+            makeMove(choice, aiPl);
+            render();
+          }
+        }, 200);
+      }
+    }
+
+    // 初期化 / リスタート
+    function startNew() {
+      board = Array(9).fill(null);
+      current = 'X';
+      gameOver = false;
+      history = [];
+      // モードによりAIが先手なら打たせる
+      createBoard();
+      render();
+      if (modeEl.value === '1p_ocom') {
+        // CPU先手（AIがX）
+        const aiPl = 'X';
+        const choice = aiMove(aiLevelEl.value, aiPl);
+        if (choice !== null && choice !== undefined) {
+          makeMove(choice, aiPl);
+        }
+      }
+      render();
+    }
+
+    // UI hooks
+    restartBtn.addEventListener('click', () => startNew());
+    undoBtn.addEventListener('click', () => { undo(); });
+    modeEl.addEventListener('change', () => {
+      // AI強さ選択は1人モードのみ表示
+      aiLabel.style.display = (modeEl.value === '2p') ? 'none' : 'inline';
+      startNew();
+    });
+
+    // 初期セットアップ
+    (function init() {
+      createBoard();
+      aiLabel.style.display = (modeEl.value === '2p') ? 'none' : 'inline';
+      startNew();
+      // 最初のrenderで状態表示
+      render();
+    })();
+  </script>
+</body>
+</html>
